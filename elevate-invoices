@@ -1,0 +1,77 @@
+// Vercel serverless function: api/stripe-invoices.js
+// npm dep required in project: "stripe"
+// Vercel → Settings → Environment Variables → STRIPE_SECRET_KEY = sk_live_xxx
+
+import Stripe from "stripe";
+
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, {
+  apiVersion: "2024-06-20",
+});
+
+// Allow your site to call this (set to your live domain)
+const ALLOW_ORIGIN = "https://www.elevateearlyed.com"; // or your Squarespace domain
+
+export default async function handler(req, res) {
+  // Basic CORS
+  if (req.method === "OPTIONS") {
+    res.setHeader("Access-Control-Allow-Origin", ALLOW_ORIGIN);
+    res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    return res.status(204).end();
+  }
+  res.setHeader("Access-Control-Allow-Origin", ALLOW_ORIGIN);
+
+  try {
+    const query = (req.query.query || "").trim();
+    if (!query) return res.status(400).json({ error: "missing_query" });
+
+    // If it looks like a Stripe invoice id (inv_...) or a human number (e.g., 2025-104)
+    if (/^inv_|^\d{4}-\d+$/i.test(query)) {
+      const list = await stripe.invoices.search({
+        // Try multiple fields: Stripe number, id, or your custom display_number in metadata
+        query:
+          `number:'${escapeQ(query)}' OR id:'${escapeQ(query)}' OR metadata['display_number']:'${escapeQ(query)}'`,
+        limit: 5,
+      });
+      return res.status(200).json(list.data.map(safeInvoice));
+    }
+
+    // Otherwise treat as email: find matching customers, then open invoices
+    const customers = await stripe.customers.list({ email: query, limit: 5 });
+    const results = [];
+    for (const c of customers.data) {
+      const invs = await stripe.invoices.list({
+        customer: c.id,
+        status: "open",
+        limit: 10,
+      });
+      results.push(...invs.data.map(safeInvoice));
+    }
+    return res.status(200).json(results);
+  } catch (err) {
+    console.error(err);
+    return res.status(500).json({ error: "server_error" });
+  }
+}
+
+function escapeQ(v) {
+  return v.replace(/'/g, "\\'");
+}
+function safeInvoice(inv) {
+  return {
+    id: inv.id,
+    number: inv.number,                 // Stripe's invoice number if enabled
+    amount_due: inv.amount_due,
+    status: inv.status,                 // open | paid | void | uncollectible
+    created: inv.created,
+    hosted_invoice_url: inv.hosted_invoice_url,
+  };
+}
+{
+  "name": "elevate-invoices",
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": {
+    "stripe": "^16.0.0"
+  }
+}
